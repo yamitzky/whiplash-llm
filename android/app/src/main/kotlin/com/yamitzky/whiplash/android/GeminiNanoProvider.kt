@@ -6,7 +6,6 @@ import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.ImagePart
-import com.google.mlkit.genai.prompt.SystemInstruction
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.content
 import com.google.mlkit.genai.prompt.generateContentRequest
@@ -63,15 +62,12 @@ class GeminiNanoProvider : LlmProvider {
             is NanoStatus.Unavailable, NanoStatus.Checking ->
                 throw LlmException("この端末では Gemini Nano を使えません。設定から別のモデルを選んでください。")
         }
-        // 画像が何枚でも同じ形で送れるよう、1 つの Content に画像と本文を並べ、system は Builder に渡す。
+        // 画像が何枚でも同じ形で送れるよう、1 つの Content に画像と本文を並べる。
         val userContent = content {
             request.images.forEach { addPart(ImagePart(it.data)) }
-            // 画像だけを送るときは本文が空になる。空の本文は送らない。
-            if (request.prompt.isNotEmpty() || request.images.isEmpty()) addPart(TextPart(request.prompt))
+            promptText(request)?.let { addPart(TextPart(it)) }
         }
-        val generateRequest = generateContentRequest(userContent) {
-            if (request.instructions.isNotEmpty()) systemInstruction = SystemInstruction(request.instructions)
-        }
+        val generateRequest = generateContentRequest(userContent) {}
         val content = StringBuilder()
         try {
             model.generateContentStream(generateRequest).collect { response ->
@@ -100,5 +96,22 @@ class GeminiNanoProvider : LlmProvider {
         GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE -> "Gemini Nano のモデルを置く空き容量が足りません。"
         GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> "Gemini Nano の利用上限に達しました。しばらく待ってください。"
         else -> "Gemini Nano のエラー (${e.errorCode}): ${e.message}"
+    }
+
+    companion object {
+        /**
+         * 送る本文。ロールの指示を本文の前に置き、間を `##` で区切る。null なら本文を送らない。
+         *
+         * ロールの指示を SystemInstruction で渡さないのは、ML Kit の文書が system instructions を
+         * Gemini Nano V3 以上に限っていて、それより前のモデルでの扱いが書かれていないため。
+         * SystemInstruction で渡していたときに、貼り付けた本文が無視されたように見える応答が報告された。
+         * `##` は、Gemini Nano が部分の切れ目を取り違えにくくなる区切りとして ML Kit の文書が勧めている。
+         * 画像だけを送るときは本文が空になる。空の本文は送らない。
+         */
+        fun promptText(request: LlmRequest): String? {
+            val parts = listOf(request.instructions, request.prompt).filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return if (request.images.isEmpty()) "" else null
+            return parts.joinToString("\n\n##\n\n")
+        }
     }
 }
